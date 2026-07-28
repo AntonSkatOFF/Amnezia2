@@ -57,10 +57,18 @@ def init_db():
             expiration_date TIMESTAMP,
             is_active INTEGER DEFAULT 1,
             telegram_id TEXT,
+            user_id INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users (id)
         )
     ''')
+
+    # Add user_id column if it doesn't exist (for existing databases)
+    try:
+        cursor.execute('ALTER TABLE clients ADD COLUMN user_id INTEGER REFERENCES users(id)')
+    except sqlite3.OperationalError:
+        pass # Column already exists
     
     # Create server config table
     cursor.execute('''
@@ -199,8 +207,22 @@ def dashboard():
     check_expiration()
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('SELECT * FROM clients ORDER BY created_at DESC')
-    clients_rows = cursor.fetchall()
+
+    is_admin = session.get('is_admin', False)
+
+    if is_admin:
+        cursor.execute('SELECT * FROM clients ORDER BY created_at DESC')
+        clients_rows = cursor.fetchall()
+
+        # Fetch non-admin users to assign to clients
+        cursor.execute('SELECT id, username FROM users WHERE is_admin = 0 ORDER BY username ASC')
+        users_rows = cursor.fetchall()
+        users = [dict(u) for u in users_rows]
+    else:
+        cursor.execute('SELECT * FROM clients WHERE user_id = ? ORDER BY created_at DESC', (session['user_id'],))
+        clients_rows = cursor.fetchall()
+        users = []
+
     conn.close()
     
     # Convert to list of dicts for modification
@@ -208,13 +230,16 @@ def dashboard():
     for client in clients_rows:
         client_dict = dict(client)
         if client_dict['expiration_date']:
-            exp_date = datetime.fromisoformat(client_dict['expiration_date'])
-            client_dict['is_expired'] = exp_date < datetime.now()
+            try:
+                exp_date = datetime.fromisoformat(client_dict['expiration_date'])
+                client_dict['is_expired'] = exp_date < datetime.now()
+            except ValueError:
+                client_dict['is_expired'] = False
         else:
             client_dict['is_expired'] = False
         clients.append(client_dict)
     
-    return render_template('dashboard.html', clients=clients, is_admin=session.get('is_admin', False))
+    return render_template('dashboard.html', clients=clients, users=users, is_admin=is_admin)
 
 @app.route('/client/add', methods=['POST'])
 @admin_required
@@ -225,45 +250,117 @@ def add_client():
     dns_servers = request.form.get('dns_servers', '8.8.8.8,8.8.4.4')
     telegram_id = request.form.get('telegram_id')
     
+    user_id = request.form.get('user_id')
+    new_username = request.form.get('new_username')
+    new_password = request.form.get('new_password')
+
     if not name:
         flash('Client name is required.', 'error')
         return redirect(url_for('dashboard'))
     
-    private_key, public_key, preshared_key = generate_wg_keys()
-    
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('''
-        INSERT INTO clients (name, private_key, public_key, preshared_key, dns_servers, expiration_date, telegram_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    ''', (name, private_key, public_key, preshared_key, dns_servers, expiration_date if expiration_date else None, telegram_id))
-    conn.commit()
-    conn.close()
     
-    flash(f'Client "{name}" added successfully!', 'success')
+    # Handle user creation/assignment
+    final_user_id = None
+    if user_id:
+        final_user_id = int(user_id)
+    elif new_username and new_password:
+        try:
+            cursor.execute('''
+                INSERT INTO users (username, password_hash, is_admin)
+                VALUES (?, ?, 0)
+            ''', (new_username, hash_password(new_password)))
+            final_user_id = cursor.lastrowid
+            flash(f'User account "{new_username}" created.', 'success')
+        except sqlite3.IntegrityError:
+            flash(f'Username "{new_username}" already exists. Cannot create user.', 'error')
+            conn.close()
+            return redirect(url_for('dashboard'))
+
+    try:
+        private_key, public_key, preshared_key = generate_wg_keys()
+
+        cursor.execute('''
+            INSERT INTO clients (name, private_key, public_key, preshared_key, dns_servers, expiration_date, telegram_id, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (name, private_key, public_key, preshared_key, dns_servers, expiration_date if expiration_date else None, telegram_id, final_user_id))
+        conn.commit()
+        flash(f'Client "{name}" added successfully!', 'success')
+    except Exception as e:
+        flash(f'Error adding client: {str(e)}', 'error')
+    finally:
+        conn.close()
+
     return redirect(url_for('dashboard'))
 
 @app.route('/client/<int:client_id>/edit', methods=['POST'])
-@admin_required
+@login_required
 def edit_client(client_id):
     """Edit client"""
-    name = request.form.get('name')
-    expiration_date = request.form.get('expiration_date')
     dns_servers = request.form.get('dns_servers', '8.8.8.8,8.8.4.4')
-    telegram_id = request.form.get('telegram_id')
-    is_active = 1 if request.form.get('is_active') else 0
     
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute('''
-        UPDATE clients 
-        SET name = ?, expiration_date = ?, dns_servers = ?, telegram_id = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-    ''', (name, expiration_date if expiration_date else None, dns_servers, telegram_id, is_active, client_id))
+
+    # Verify ownership or admin
+    cursor.execute('SELECT user_id FROM clients WHERE id = ?', (client_id,))
+    client = cursor.fetchone()
+
+    if not client:
+        flash('Client not found.', 'error')
+        conn.close()
+        return redirect(url_for('dashboard'))
+
+    is_admin = session.get('is_admin', False)
+
+    if not is_admin and client['user_id'] != session['user_id']:
+        flash('Access denied.', 'error')
+        conn.close()
+        return redirect(url_for('dashboard'))
+
+    if is_admin:
+        # Full edit for admins
+        name = request.form.get('name')
+        expiration_date = request.form.get('expiration_date')
+        telegram_id = request.form.get('telegram_id')
+        is_active = 1 if request.form.get('is_active') else 0
+        user_id = request.form.get('user_id')
+        user_id = int(user_id) if user_id else None
+
+        cursor.execute('''
+            UPDATE clients
+            SET name = ?, expiration_date = ?, dns_servers = ?, telegram_id = ?, is_active = ?, user_id = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (name, expiration_date if expiration_date else None, dns_servers, telegram_id, is_active, user_id, client_id))
+
+        # Admin can also create a new user for an existing client
+        new_username = request.form.get('new_username')
+        new_password = request.form.get('new_password')
+        if not user_id and new_username and new_password:
+             try:
+                 cursor.execute('''
+                     INSERT INTO users (username, password_hash, is_admin)
+                     VALUES (?, ?, 0)
+                 ''', (new_username, hash_password(new_password)))
+                 new_user_id = cursor.lastrowid
+                 cursor.execute('UPDATE clients SET user_id = ? WHERE id = ?', (new_user_id, client_id))
+                 flash(f'User account "{new_username}" created and assigned.', 'success')
+             except sqlite3.IntegrityError:
+                 flash(f'Username "{new_username}" already exists. Cannot create user.', 'error')
+
+    else:
+        # Client can only edit DNS
+        cursor.execute('''
+            UPDATE clients
+            SET dns_servers = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (dns_servers, client_id))
+
     conn.commit()
     conn.close()
     
-    flash(f'Client "{name}" updated successfully!', 'success')
+    flash('Settings updated successfully!', 'success')
     return redirect(url_for('dashboard'))
 
 @app.route('/client/<int:client_id>/toggle', methods=['POST'])
@@ -305,9 +402,9 @@ def get_client_config(client_id):
         flash('Client not found.', 'error')
         return redirect(url_for('dashboard'))
     
-    # Check if user has access (admin or own config via telegram)
+    # Check if user has access (admin or assigned user)
     if not session.get('is_admin'):
-        if not client['telegram_id'] or client['telegram_id'] != session.get('telegram_id'):
+        if client['user_id'] != session.get('user_id'):
             flash('Access denied.', 'error')
             return redirect(url_for('dashboard'))
     
@@ -333,6 +430,37 @@ PersistentKeepalive = 25
         mimetype='text/plain',
         headers={'Content-Disposition': f'attachment;filename={client["name"]}.conf'}
     )
+
+@app.route('/client/<int:client_id>/config_text')
+@login_required
+def get_client_config_text(client_id):
+    """Get client config file content as JSON for viewing inline"""
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM clients WHERE id = ?', (client_id,))
+    client = cursor.fetchone()
+    conn.close()
+
+    if not client:
+        return jsonify({'error': 'Client not found'}), 404
+
+    # Check if user has access
+    if not session.get('is_admin') and client['user_id'] != session.get('user_id'):
+        return jsonify({'error': 'Access denied'}), 403
+
+    config_content = f"""[Interface]
+PrivateKey = {client['private_key']}
+Address = 10.0.0.{client['id'] + 2}/24
+DNS = {client['dns_servers']}
+
+[Peer]
+PublicKey = SERVER_PUBLIC_KEY
+PresharedKey = {client['preshared_key']}
+Endpoint = YOUR_SERVER_IP:51820
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25
+"""
+    return jsonify({'config': config_content})
 
 @app.route('/api/client/<int:client_id>/public_key')
 @login_required
