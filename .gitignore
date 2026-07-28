@@ -2,7 +2,7 @@
 # Database files
 *.db
 
-# Environment variables
+# Environment files
 .env
 .env.local
 *.env.*
@@ -10,33 +10,35 @@
 # Logs
 *.log
 
-# Dependencies
-node_modules/
-venv/
-.venv/
+# Temporary files
+*.tmp
+*.swp
+
+# Python
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-
-# Build artifacts
-dist/
-build/
-target/
-
-# Editor files
-.vscode/
-.idea/
-*.swp
-*.swo
-*.tmp
-
-# OS files
+.Python
+env/
+venv/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.log
+.git/modules/
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
 Thumbs.db
-
-# Coverage reports
-coverage/
-htmlcov/
-*.coverage
 ```
