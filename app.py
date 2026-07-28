@@ -107,19 +107,38 @@ def admin_required(f):
     return decorated_function
 
 def generate_wg_keys():
-    """Generate WireGuard key pair"""
+    """Generate AmneziaWG key pair using official Docker image"""
     try:
-        private_key = subprocess.check_output(['wg', 'genkey']).decode().strip()
-        public_key = subprocess.check_output(['wg', 'pubkey'], input=private_key.encode()).decode().strip()
-        preshared_key = subprocess.check_output(['wg', 'genpsk']).decode().strip()
+        # Check if docker is available
+        subprocess.run(["docker", "--version"], check=True, capture_output=True)
+        
+        # Generate private key using Amnezia WG tools
+        result_priv = subprocess.run(
+            ["docker", "run", "--rm", "amnezia/amnezia-wg-tools", "genkey"],
+            capture_output=True, text=True, check=True
+        )
+        private_key = result_priv.stdout.strip()
+        
+        # Generate public key from private
+        result_pub = subprocess.run(
+            ["docker", "run", "--rm", "-i", "amnezia/amnezia-wg-tools", "pubkey"],
+            input=private_key, capture_output=True, text=True, check=True
+        )
+        public_key = result_pub.stdout.strip()
+        
+        # Generate preshared key
+        result_psk = subprocess.run(
+            ["docker", "run", "--rm", "amnezia/amnezia-wg-tools", "genpsk"],
+            capture_output=True, text=True, check=True
+        )
+        preshared_key = result_psk.stdout.strip()
+        
         return private_key, public_key, preshared_key
-    except Exception as e:
-        # Fallback to Python-based generation if wg tools not available
-        import base64
-        private_key = base64.b64encode(secrets.token_bytes(32)).decode()
-        public_key = base64.b64encode(secrets.token_bytes(32)).decode()
-        preshared_key = base64.b64encode(secrets.token_bytes(32)).decode()
-        return private_key, public_key, preshared_key
+    except subprocess.CalledProcessError as e:
+        print(f"Error generating keys with Docker: {e}")
+        raise Exception("Failed to generate AmneziaWG keys. Ensure Docker is installed and running, and internet access is available to pull amnezia/amnezia-wg-tools image.")
+    except FileNotFoundError:
+        raise Exception("Docker not found. Please install Docker first.")
 
 def check_expiration():
     """Check and deactivate expired configs"""
