@@ -56,7 +56,31 @@
                         <input type="text" id="telegram_id" name="telegram_id" placeholder="@username or ID">
                     </div>
                     
-                    <button type="submit" class="btn btn-primary">Add Client</button>
+                    <hr style="margin: 15px 0;">
+
+                    <div class="form-group">
+                        <label for="user_id">Assign Existing User (optional)</label>
+                        <select id="user_id" name="user_id">
+                            <option value="">-- None --</option>
+                            {% for user in users %}
+                            <option value="{{ user.id }}">{{ user.username }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <p style="margin: 10px 0; font-size: 0.9em; color: #666;">OR Create New User for Client:</p>
+
+                    <div class="form-group">
+                        <label for="new_username">New Username</label>
+                        <input type="text" id="new_username" name="new_username" placeholder="Username">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="new_password">New Password</label>
+                        <input type="password" id="new_password" name="new_password" placeholder="Password">
+                    </div>
+
+                    <button type="submit" class="btn btn-primary" style="margin-top: 15px;">Add Client</button>
                 </form>
             </div>
         </div>
@@ -75,7 +99,10 @@
                                 <th>Name</th>
                                 <th>Public Key</th>
                                 <th>DNS</th>
+                                {% if is_admin %}
+                                <th>User ID</th>
                                 <th>Telegram</th>
+                                {% endif %}
                                 <th>Expiration</th>
                                 <th>Status</th>
                                 <th>Actions</th>
@@ -97,6 +124,14 @@
                                     </button>
                                 </td>
                                 <td>{{ client.dns_servers }}</td>
+                                {% if is_admin %}
+                                <td>
+                                    {% if client.user_id %}
+                                        {{ client.user_id }}
+                                    {% else %}
+                                        <span class="text-muted">None</span>
+                                    {% endif %}
+                                </td>
                                 <td>
                                     {% if client.telegram_id %}
                                         {{ client.telegram_id }}
@@ -104,6 +139,7 @@
                                         <span class="text-muted">Not linked</span>
                                     {% endif %}
                                 </td>
+                                {% endif %}
                                 <td>
                                     {% if client.expiration_date %}
                                         {{ client.expiration_date }}
@@ -133,6 +169,7 @@
                                                 data-dns="{{ client.dns_servers }}"
                                                 data-telegram="{{ client.telegram_id or '' }}"
                                                 data-active="{{ client.is_active }}"
+                                                data-userid="{{ client.user_id or '' }}"
                                                 title="Edit">
                                             ✏️
                                         </button>
@@ -157,6 +194,19 @@
                                             </button>
                                         </form>
                                         {% else %}
+                                        <button class="btn btn-sm btn-primary btn-edit-client-only"
+                                                data-id="{{ client.id }}"
+                                                data-dns="{{ client.dns_servers }}"
+                                                title="Edit Settings">
+                                            ⚙️
+                                        </button>
+
+                                        <button class="btn btn-sm btn-secondary btn-view-config"
+                                                data-id="{{ client.id }}"
+                                                title="View Config">
+                                            👁️
+                                        </button>
+
                                         <a href="{{ url_for('get_client_config', client_id=client.id) }}" 
                                            class="btn btn-sm btn-info" title="Download Config">
                                             ⬇️
@@ -176,7 +226,7 @@
         </div>
     </div>
 
-    <!-- Edit Modal -->
+    <!-- Edit Modal (Admin) -->
     <div id="editModal" class="modal">
         <div class="modal-content">
             <div class="modal-header">
@@ -206,6 +256,32 @@
                         <label for="edit_telegram_id">Telegram ID</label>
                         <input type="text" id="edit_telegram_id" name="telegram_id">
                     </div>
+
+                    <hr style="margin: 15px 0;">
+
+                    <div class="form-group">
+                        <label for="edit_user_id">Assign Existing User</label>
+                        <select id="edit_user_id" name="user_id">
+                            <option value="">-- None --</option>
+                            {% for user in users %}
+                            <option value="{{ user.id }}">{{ user.username }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <p style="margin: 10px 0; font-size: 0.9em; color: #666;">OR Create New User for Client:</p>
+
+                    <div class="form-group">
+                        <label for="edit_new_username">New Username</label>
+                        <input type="text" id="edit_new_username" name="new_username" placeholder="Username">
+                    </div>
+
+                    <div class="form-group">
+                        <label for="edit_new_password">New Password</label>
+                        <input type="password" id="edit_new_password" name="new_password" placeholder="Password">
+                    </div>
+
+                    <hr style="margin: 15px 0;">
                     
                     <div class="form-group checkbox-group">
                         <label>
@@ -219,6 +295,45 @@
                     <button type="submit" class="btn btn-primary">Save Changes</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Client-only Edit Modal -->
+    <div id="editClientOnlyModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Edit Config Settings</h3>
+                <span class="close-client-only">&times;</span>
+            </div>
+            <form method="POST" id="editClientOnlyForm">
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label for="client_edit_dns_servers">DNS Servers</label>
+                        <input type="text" id="client_edit_dns_servers" name="dns_servers">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary close-client-only">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- View Config Modal -->
+    <div id="viewConfigModal" class="modal">
+        <div class="modal-content" style="max-width: 600px;">
+            <div class="modal-header">
+                <h3>WireGuard Configuration</h3>
+                <span class="close-view-config">&times;</span>
+            </div>
+            <div class="modal-body">
+                <pre id="config-text-content" style="background: #f4f4f4; padding: 15px; border-radius: 4px; overflow-x: auto; font-family: monospace;"></pre>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary close-view-config">Close</button>
+                <button type="button" class="btn btn-primary" id="copy-config-btn">Copy to Clipboard</button>
+            </div>
         </div>
     </div>
 
